@@ -258,9 +258,9 @@ Functional testing included URL detection, QR scanning, warning sounds, authenti
 | Name | Role |
 |---|---|
 | Kandepu Dhana Lakshmi | Team Leader |
-| Kandimalla Nihar | Team Member |
+| Kandimalla Niharika | Team Member |
 | Gongati Venkata Sai Prakash Reddy | Team Member |
-| Kojja Sai Gopi Bhaska | Team Member |
+| Kojja Sai Gopi Bhaskar | Team Member |
 
 **Department of Computer Science and Engineering**  
 **Tirumala Engineering College, Narasaraopet**  
