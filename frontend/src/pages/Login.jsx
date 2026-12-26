@@ -1,3 +1,4 @@
+﻿import { API_BASE_URL } from "../config";
 import axios from "axios";
 import { useState } from "react";
 import {
@@ -15,7 +16,7 @@ import {
 
 import "./Login.css";
 
-const AUTH_URL = "http://127.0.0.1:8001/auth";
+const AUTH_URL = `${API_BASE_URL}/auth`;
 
 function Login({ onLogin }) {
   const [mode, setMode] = useState("login");

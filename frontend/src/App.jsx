@@ -1,3 +1,4 @@
+﻿import { API_BASE_URL } from "./config";
 
 import {
   ShieldCheck,
@@ -24,9 +25,9 @@ import Login from "./pages/Login";
 import QRScanner from "./QRScanner";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:8001/analyze";
-const HISTORY_URL = "http://127.0.0.1:8001/history";
-const RISK_URL = "http://127.0.0.1:8001/risk-analysis";
+const API_URL = `${API_BASE_URL}/analyze`;
+const HISTORY_URL = `${API_BASE_URL}/history`;
+const RISK_URL = `${API_BASE_URL}/risk-analysis`;
 
 const INFO_DETAILS = {
   urlAnalysis: {
