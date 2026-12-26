@@ -8,3 +8,41 @@ dist/
 *.joblib
 *.pkl
 datasets/raw/
+
+# Protect environment secrets
+.env.*
+!.env.example
+
+# Ignore local database files and backups
+*.db
+*.sqlite
+*.sqlite3
+
+# Ignore application logs
+*.log
+# Ignore temporary source code backups
+*_before_*
+*_backup.*
+
+# Ignore database backup files
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+
+# Ignore operating system files
+.DS_Store
+Thumbs.db
+
+
+# Ignore unused backend Node.js package files
+/backend/package.json
+/backend/package-lock.json
+
+# Ignore local database sidecar files
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+
+# Keep downloaded dataset local until license is verified
+/ml_model/dataset/urls.csv
+
