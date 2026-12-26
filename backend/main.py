@@ -1,4 +1,4 @@
-
+﻿
 import os
 import re
 import sqlite3
@@ -43,12 +43,22 @@ app = FastAPI(
 # CORS CONFIGURATION
 # =====================================
 
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173"
+]
+
+ALLOWED_ORIGINS.extend(
+    origin.strip().rstrip("/")
+    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
+    if origin.strip()
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -60,9 +70,15 @@ app.add_middleware(
 # =====================================
 
 BASE_DIR = Path(__file__).resolve().parent
-DATABASE = str(BASE_DIR / "phishguard.db")
+DATABASE = os.getenv(
+    "PHISHGUARD_DB_PATH",
+    str(BASE_DIR / "phishguard.db")
+)
 
-load_dotenv(BASE_DIR / ".env")
+DATABASE = str(Path(DATABASE).expanduser().resolve())
+Path(DATABASE).parent.mkdir(parents=True, exist_ok=True)
+
+
 
 SMTP_EMAIL = os.getenv("SMTP_EMAIL")
 SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD")
@@ -1458,3 +1474,4 @@ def clear_scan_history(
         "message": "Scan history cleared successfully",
         "status": "success"
     }
+
