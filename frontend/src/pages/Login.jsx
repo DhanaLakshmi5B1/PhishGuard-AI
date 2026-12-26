@@ -1,4 +1,4 @@
-﻿import { API_BASE_URL } from "../config";
+import { API_BASE_URL } from "../config";
 import axios from "axios";
 import { useState } from "react";
 import {
@@ -390,7 +390,8 @@ function Login({ onLogin }) {
 
               {/* FORGOT PASSWORD OPTION */}
 
-              {mode === "login" && (
+              {mode === "login" &&
+                import.meta.env.VITE_ENABLE_OTP !== "false" && (
                 <div className="login-options">
 
                   <button

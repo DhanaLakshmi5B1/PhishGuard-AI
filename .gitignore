@@ -46,3 +46,6 @@ Thumbs.db
 # Keep downloaded dataset local until license is verified
 /ml_model/dataset/urls.csv
 
+
+# Allow trained deployment model
+!/ml_model/model.pkl

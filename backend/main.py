@@ -1,7 +1,13 @@
-﻿
+
 import os
 import re
 import sqlite3
+from database import (
+    get_connection,
+    execute_query,
+    IS_POSTGRES,
+    INTEGRITY_ERRORS
+)
 import smtplib
 import secrets
 import hashlib
@@ -55,6 +61,91 @@ ALLOWED_ORIGINS.extend(
     for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
     if origin.strip()
 )
+
+
+
+# =====================================
+# BASIC API RATE LIMITING
+# =====================================
+
+from collections import OrderedDict, deque
+from threading import Lock
+from time import monotonic
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+RATE_LIMIT_RULES = {
+    "/auth/login": (10, 60),
+    "/auth/register": (5, 60),
+    "/auth/forgot-password": (3, 60),
+    "/auth/reset-password": (5, 60),
+    "/analyze": (20, 60),
+    "/risk-analysis": (30, 60),
+    "/history": (60, 60)
+}
+
+RATE_LIMIT_BUCKETS = OrderedDict()
+RATE_LIMIT_LOCK = Lock()
+RATE_LIMIT_MAX_BUCKETS = 10000
+
+
+@app.middleware("http")
+async def api_rate_limit(request: Request, call_next):
+
+    rule = RATE_LIMIT_RULES.get(request.url.path.rstrip("/"))
+
+    if (
+        os.getenv("PHISHGUARD_RATE_LIMIT", "false").lower() != "true"
+        or request.method == "OPTIONS"
+        or rule is None
+    ):
+        return await call_next(request)
+
+    limit, window = rule
+
+    client = request.client.host if request.client else "unknown"
+    key = (client, request.url.path.rstrip("/"))
+    now = monotonic()
+
+    with RATE_LIMIT_LOCK:
+
+        if key not in RATE_LIMIT_BUCKETS:
+
+            if len(RATE_LIMIT_BUCKETS) >= RATE_LIMIT_MAX_BUCKETS:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Server busy. Please try again later."},
+                    headers={"Retry-After": "60"}
+                )
+
+            RATE_LIMIT_BUCKETS[key] = deque()
+
+        bucket = RATE_LIMIT_BUCKETS[key]
+
+        while bucket and now - bucket[0] >= window:
+            bucket.popleft()
+
+        if len(bucket) >= limit:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please try again later."},
+                headers={"Retry-After": str(window)}
+            )
+
+        bucket.append(now)
+        RATE_LIMIT_BUCKETS.move_to_end(key)
+
+        while RATE_LIMIT_BUCKETS:
+            oldest = next(iter(RATE_LIMIT_BUCKETS))
+            timestamps = RATE_LIMIT_BUCKETS[oldest]
+
+            if timestamps and now - timestamps[-1] < 60:
+                break
+
+            RATE_LIMIT_BUCKETS.popitem(last=False)
+
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -134,11 +225,10 @@ def get_current_user(
             detail="Invalid or expired access token."
         )
 
-    connection = sqlite3.connect(DATABASE)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
 
     try:
-        user = connection.execute(
+        user = execute_query(connection,
             "SELECT id, email FROM users WHERE email = ?",
             (email,)
         ).fetchone()
@@ -222,11 +312,14 @@ load_ml_model()
 
 def create_database():
 
-    connection = sqlite3.connect(DATABASE)
+    if IS_POSTGRES:
+        return
+
+    connection = get_connection()
 
     try:
 
-        connection.execute("""
+        execute_query(connection, """
             CREATE TABLE IF NOT EXISTS scan_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 url TEXT NOT NULL,
@@ -239,7 +332,7 @@ def create_database():
             )
         """)
 
-        connection.execute("""
+        execute_query(connection, """
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL UNIQUE,
@@ -248,7 +341,7 @@ def create_database():
             )
         """)
 
-        connection.execute("""
+        execute_query(connection, """
             CREATE TABLE IF NOT EXISTS password_reset_otps (
                 email TEXT PRIMARY KEY,
                 otp_hash TEXT NOT NULL,
@@ -260,23 +353,23 @@ def create_database():
 
         columns = [
             row[1]
-            for row in connection.execute(
+            for row in execute_query(connection,
                 "PRAGMA table_info(scan_history)"
             ).fetchall()
         ]
 
         if "risk_score" not in columns:
-            connection.execute(
+            execute_query(connection,
                 "ALTER TABLE scan_history ADD COLUMN risk_score INTEGER"
             )
 
         if "risk_level" not in columns:
-            connection.execute(
+            execute_query(connection,
                 "ALTER TABLE scan_history ADD COLUMN risk_level TEXT"
             )
 
         if "user_id" not in columns:
-            connection.execute(
+            execute_query(connection,
                 "ALTER TABLE scan_history ADD COLUMN user_id INTEGER"
             )
 
@@ -399,11 +492,11 @@ def register_user(request: RegisterRequest):
 
     hashed_password = password_hash.hash(request.password)
 
-    connection = sqlite3.connect(DATABASE)
+    connection = get_connection()
 
     try:
 
-        connection.execute(
+        execute_query(connection,
             """
             INSERT INTO users
             (email, password_hash, created_at)
@@ -418,7 +511,7 @@ def register_user(request: RegisterRequest):
 
         connection.commit()
 
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
 
         raise HTTPException(
             status_code=409,
@@ -444,12 +537,11 @@ def login_user(request: LoginRequest):
 
     email = validate_email(request.email)
 
-    connection = sqlite3.connect(DATABASE)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
 
     try:
 
-        user = connection.execute(
+        user = execute_query(connection,
             """
             SELECT id, email, password_hash
             FROM users
@@ -505,13 +597,20 @@ def login_user(request: LoginRequest):
 @app.post("/auth/forgot-password")
 def forgot_password(request: ForgotPasswordRequest):
 
+    if os.getenv("PHISHGUARD_ENABLE_OTP", "true").lower() != "true":
+        raise HTTPException(
+            status_code=503,
+            detail="Password reset is temporarily unavailable."
+        )
+
+
     email = validate_email(request.email)
 
-    connection = sqlite3.connect(DATABASE)
+    connection = get_connection()
 
     try:
 
-        user = connection.execute(
+        user = execute_query(connection,
             "SELECT id FROM users WHERE email = ?",
             (email,)
         ).fetchone()
@@ -533,11 +632,16 @@ def forgot_password(request: ForgotPasswordRequest):
             + timedelta(minutes=OTP_EXPIRE_MINUTES)
         ).isoformat()
 
-        connection.execute(
+        execute_query(connection,
             """
-            INSERT OR REPLACE INTO password_reset_otps
+            INSERT INTO password_reset_otps
             (email, otp_hash, expires_at, attempts, created_at)
             VALUES (?, ?, ?, 0, ?)
+            ON CONFLICT(email) DO UPDATE SET
+                otp_hash = excluded.otp_hash,
+                expires_at = excluded.expires_at,
+                attempts = 0,
+                created_at = excluded.created_at
             """,
             (
                 email,
@@ -560,10 +664,10 @@ def forgot_password(request: ForgotPasswordRequest):
 
         print("OTP EMAIL ERROR:", error)
 
-        connection = sqlite3.connect(DATABASE)
+        connection = get_connection()
 
         try:
-            connection.execute(
+            execute_query(connection,
                 "DELETE FROM password_reset_otps WHERE email = ?",
                 (email,)
             )
@@ -594,6 +698,13 @@ def forgot_password(request: ForgotPasswordRequest):
 @app.post("/auth/reset-password")
 def reset_password(request: ResetPasswordRequest):
 
+    if os.getenv("PHISHGUARD_ENABLE_OTP", "true").lower() != "true":
+        raise HTTPException(
+            status_code=503,
+            detail="Password reset is temporarily unavailable."
+        )
+
+
     email = validate_email(request.email)
 
     if len(request.new_password) < 8:
@@ -611,12 +722,11 @@ def reset_password(request: ResetPasswordRequest):
             detail="Please enter a valid 6-digit OTP."
         )
 
-    connection = sqlite3.connect(DATABASE)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
 
     try:
 
-        record = connection.execute(
+        record = execute_query(connection,
             """
             SELECT otp_hash, expires_at, attempts
             FROM password_reset_otps
@@ -633,7 +743,7 @@ def reset_password(request: ResetPasswordRequest):
 
         if record["attempts"] >= OTP_MAX_ATTEMPTS:
 
-            connection.execute(
+            execute_query(connection,
                 "DELETE FROM password_reset_otps WHERE email = ?",
                 (email,)
             )
@@ -651,7 +761,7 @@ def reset_password(request: ResetPasswordRequest):
 
         if datetime.now(timezone.utc) >= expiry_time:
 
-            connection.execute(
+            execute_query(connection,
                 "DELETE FROM password_reset_otps WHERE email = ?",
                 (email,)
             )
@@ -676,14 +786,14 @@ def reset_password(request: ResetPasswordRequest):
 
             if new_attempts >= OTP_MAX_ATTEMPTS:
 
-                connection.execute(
+                execute_query(connection,
                     "DELETE FROM password_reset_otps WHERE email = ?",
                     (email,)
                 )
 
             else:
 
-                connection.execute(
+                execute_query(connection,
                     """
                     UPDATE password_reset_otps
                     SET attempts = ?
@@ -703,7 +813,7 @@ def reset_password(request: ResetPasswordRequest):
             request.new_password
         )
 
-        connection.execute(
+        execute_query(connection,
             """
             UPDATE users
             SET password_hash = ?
@@ -712,7 +822,7 @@ def reset_password(request: ResetPasswordRequest):
             (hashed_password, email)
         )
 
-        connection.execute(
+        execute_query(connection,
             "DELETE FROM password_reset_otps WHERE email = ?",
             (email,)
         )
@@ -973,14 +1083,15 @@ def analyze_url(
             else "DNS not resolved"
         )
 
-    connection = sqlite3.connect(DATABASE)
+    connection = get_connection()
 
     try:
-        cursor = connection.execute(
+        cursor = execute_query(connection,
             """
             INSERT INTO scan_history
             (url, status, message, prediction, scanned_at, user_id)
             VALUES (?, ?, ?, ?, ?, ?)
+            RETURNING id
             """,
             (
                 submitted_url,
@@ -993,7 +1104,7 @@ def analyze_url(
         )
 
 
-        scan_id = cursor.lastrowid
+        scan_id = cursor.fetchone()["id"]
 
         connection.commit()
 
@@ -1298,12 +1409,11 @@ def risk_analysis(
     # FINAL RISK SCORE + ML PREDICTION
     # =====================================
 
-    connection = sqlite3.connect(DATABASE)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
 
     try:
 
-        record = connection.execute(
+        record = execute_query(connection,
             """
             SELECT prediction
             FROM scan_history
@@ -1371,7 +1481,7 @@ def risk_analysis(
 
         else:
             risk_level = "High"
-        cursor = connection.execute(
+        cursor = execute_query(connection,
             """
             UPDATE scan_history
             SET risk_score = ?, risk_level = ?
@@ -1384,7 +1494,7 @@ def risk_analysis(
                 submitted_url,
                 current_user["id"]
             )
-        )    
+        )
 
         if cursor.rowcount == 0:
             raise HTTPException(
@@ -1421,12 +1531,11 @@ def get_scan_history(
     current_user: dict = Depends(get_current_user)
 ):
 
-    connection = sqlite3.connect(DATABASE)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
 
     try:
 
-        records = connection.execute(
+        records = execute_query(connection,
             """
             SELECT *
             FROM scan_history
@@ -1456,11 +1565,11 @@ def clear_scan_history(
     current_user: dict = Depends(get_current_user)
 ):
 
-    connection = sqlite3.connect(DATABASE)
+    connection = get_connection()
 
     try:
 
-        connection.execute(
+        execute_query(connection,
             "DELETE FROM scan_history WHERE user_id = ?",
             (current_user["id"],)
         )
